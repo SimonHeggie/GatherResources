@@ -1,149 +1,167 @@
-# Gather Resources - Gathers all resources used in the project and copies them to a local textures folder.
-# Copyright (C) 2024  Simon Heggie
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU General Public License for more details.
-#
-# You should have received a copy of the GNU General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-#
-# You can provide feedback, report bugs, or submit suggestions via the issue section:
-# https://github.com/SimonHeggie/Blender-GatherResources/issues
-#
-# If this program operates interactively, it should output the following:
-#
-# Gather Resources  Copyright (C) 2024  Simon Heggie
-# This program comes with ABSOLUTELY NO WARRANTY; for details type `show w'.
-# This is free software, and you are welcome to redistribute it
-# under certain conditions; type `show c' for details.
-#
-# The commands `show w` and `show c` should display relevant parts of the GNU GPL.
+# SPDX-FileCopyrightText: 2024-2026 Simon Heggie
+# SPDX-License-Identifier: GPL-3.0-or-later
 
-bl_info = {
-    "name": "Gather Resources",
-    "blender": (4, 2, 0),
-    "category": "File",
-    "version": (0, 3, 1, "alpha"),
-    "author": "Simon Heggie",
-    "description": "Gathers all resources used in the project to a local textures folder.",
-    "location": "File > External Data",
-    "warning": "Pre-alpha testing",
-    "wiki_url": "https://github.com/SimonHeggie/Blender-GatherResources/blob/main/README.md",
-    "tracker_url": "https://github.com/SimonHeggie/Blender-GatherResources/issues",
-    "license": "GPL",
-}
-
-# (rest of the code follows here)
+import filecmp
 
 import bpy
-import shutil
-from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from .resources import absolute_path, scan_resources
+from .transfer import choose_destination, copy_media, destination_root, file_signature
+
 
 class GatherResourcesOperator(bpy.types.Operator):
-    """Gather resources and copy to the 'textures/' folder within the .blend file's directory"""
     bl_idname = "file.gather_resources"
     bl_label = "Gather Resources"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_description = "Collect project media into a folder beside the saved blend file"
 
-    def copy_file(self, src, dest):
-        """Helper function to copy files with error handling."""
-        try:
-            if not dest.exists() or src.stat().st_mtime > dest.stat().st_mtime:
-                shutil.copy2(src, dest)
-                self.report({'INFO'}, f"Collected: {src} -> {dest}")
-            return src.name, True
-        except PermissionError as e:
-            self.report({'ERROR'}, f"Error copying {src}: {e}")
-            return src.name, False
+    folder: bpy.props.StringProperty(
+        name="Destination Folder",
+        description="Folder relative to the current blend file",
+        default="textures",
+    )
+    mode: bpy.props.EnumProperty(
+        name="Transfer",
+        items=[
+            ("COPY", "Copy", "Keep the original media"),
+            ("MOVE", "Move", "Save the relinked blend file, then remove the original media"),
+        ],
+        default="COPY",
+        options={'SKIP_SAVE'},
+    )
 
-    def get_destination_folder(self, src, textures_dir):
-        """Determine destination folder to prevent naming conflicts."""
-        if textures_dir in src.parents:
-            return textures_dir  # Place in root if already inside textures/
+    def invoke(self, context, event):
+        if not bpy.data.filepath:
+            self.report({'ERROR'}, "Save your .blend file first")
+            return {'CANCELLED'}
+        return context.window_manager.invoke_props_dialog(self, width=440)
 
-        folder_name = src.parent.name
-        folder_path = textures_dir / folder_name
-        folder_path.mkdir(parents=True, exist_ok=True)
-        return folder_path
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "folder")
+        layout.prop(self, "mode", expand=True)
+        if self.mode == "MOVE":
+            layout.label(text="Saves this .blend before removing source files.", icon="INFO")
+            layout.label(text="Other projects may still reference those originals.")
 
     def execute(self, context):
-        # Check if the blend file has been saved
-        blend_filepath = bpy.data.filepath
-        if not blend_filepath:
-            self.report({'ERROR'}, "Please save your blend file before gathering resources.")
+        if not bpy.data.filepath:
+            self.report({'ERROR'}, "Save your .blend file first")
             return {'CANCELLED'}
 
-        # Set destination directory relative to the saved .blend file
-        blend_dir = Path(bpy.path.abspath("//"))
-        textures_dir = blend_dir / "textures"
-        textures_dir.mkdir(parents=True, exist_ok=True)
+        project = absolute_path(bpy.data.filepath)
+        try:
+            root = destination_root(project.parent, self.folder)
+            resources, problems = scan_resources()
+        except (OSError, ValueError) as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
 
-        tasks = []
+        moving = self.mode == "MOVE"
+        if moving and bpy.data.libraries:
+            self.report({'WARNING'}, "Move requires a project without linked libraries. Use Copy for this project.")
+            return {'CANCELLED'}
 
-        def add_task_for_path(file_path, strip=None):
-            """Add a copy task for a given file path, checking strip type if needed."""
-            if not file_path:  # Ensure the path is valid
-                return
+        ready = []
+        originals = {}
+        missing = set()
+        copied = 0
+        filecmp.clear_cache()
+        wm = context.window_manager
+        wm.progress_begin(0, max(1, len(resources)))
+        try:
+            for index, resource in enumerate(resources, 1):
+                wm.progress_update(index)
+                unavailable = [media.path for media in resource.files if not media.available()]
+                if unavailable or not resource.files:
+                    missing.update(unavailable or [resource.path])
+                    continue
+                try:
+                    target, destinations = choose_destination(resource, root)
+                    for media, destination in zip(resource.files, destinations):
+                        source = media.path
+                        if moving and media.packed is None and not source.is_relative_to(root):
+                            if not source.is_symlink() and source != project:
+                                originals.setdefault(source, (destination, file_signature(source)))
+                        copied += copy_media(media, destination, root)
+                    ready.append((resource, target))
+                except (OSError, ValueError) as error:
+                    problems.append(f"{resource.label}: {error}")
+        finally:
+            wm.progress_end()
 
-            # Check if it's a SoundSequence and use strip.sound.filepath if available
-            if strip and hasattr(strip, 'sound'):
-                file_path = strip.sound.filepath
+        for path in sorted(missing):
+            print(f"Gather Resources: File not found: {path}")
+        for problem in problems:
+            print(f"Gather Resources: {problem}")
 
-            src = Path(bpy.path.abspath(file_path))
-            if src.exists():  # Ensure the file exists
-                dest = self.get_destination_folder(src, textures_dir) / src.name
-                tasks.append(executor.submit(self.copy_file, src, dest))
-            else:
-                self.report({'WARNING'}, f"File not found: {src}")
+        if moving and (missing or problems):
+            self.report({'WARNING'}, f"Move stopped. Originals kept. {len(missing)} missing, {len(problems)} skipped or failed.")
+            return {'CANCELLED'}
 
-        with ThreadPoolExecutor() as executor:
-            # Process all images used in shaders and textures
-            for image in bpy.data.images:
-                add_task_for_path(image.filepath)
+        relinked = 0
+        for resource, target in ready:
+            try:
+                relinked += resource.relink(target)
+            except (OSError, RuntimeError, ValueError) as error:
+                print(f"Gather Resources: {resource.label}: {error}")
+                problems.append(str(error))
 
-            # Process all media files in VSE
-            for scene in bpy.data.scenes:
-                if scene.sequence_editor:
-                    for strip in scene.sequence_editor.sequences_all:
-                        add_task_for_path(strip.filepath if hasattr(strip, 'filepath') else None, strip=strip)
+        if moving and problems:
+            self.report({'WARNING'}, "A relink failed. Original files were kept.")
+            return {'CANCELLED'}
 
-            # Process all cache files in object modifiers
-            for obj in bpy.data.objects:
-                for mod in obj.modifiers:
-                    if mod.type == 'MESH_SEQUENCE_CACHE' and mod.cache_file:
-                        add_task_for_path(mod.cache_file.filepath)
+        removed = 0
+        if moving and (relinked or originals):
+            try:
+                result = bpy.ops.wm.save_mainfile()
+                if "FINISHED" not in result or not project.is_file():
+                    raise OSError(f"Could not save {project}")
+            except (OSError, RuntimeError) as error:
+                self.report({'ERROR'}, f"Original files kept. {error}")
+                return {'CANCELLED'}
 
-        # Process results and print summary
-        collected_files = {"TOTAL": 0}
-        for future in as_completed(tasks):
-            filename, success = future.result()
-            if success:
-                collected_files["TOTAL"] += 1
+            referenced = {
+                absolute_path(path).resolve()
+                for path in bpy.utils.blend_paths(absolute=True, packed=True)
+                if path
+            }
+            collected_root = root.resolve()
+            filecmp.clear_cache()
+            for source, (destination, signature) in originals.items():
+                try:
+                    resolved = source.resolve()
+                    if resolved in referenced or resolved.is_relative_to(collected_root):
+                        continue
+                    if file_signature(source) != signature or not filecmp.cmp(source, destination, shallow=False):
+                        raise OSError("Source or destination changed after collecting")
+                    source.unlink()
+                    removed += 1
+                except OSError as error:
+                    print(f"Gather Resources: Original kept: {source}: {error}")
+            kept = len(originals) - removed
+            message = f"Gathered {copied} files, relinked {relinked}, removed {removed} originals, kept {kept}."
+            self.report({'WARNING'} if kept else {'INFO'}, message)
+            return {'FINISHED'}
 
-        self.report({'INFO'}, f"Gathering Complete: {collected_files['TOTAL']} files collected.")
+        if not ready:
+            self.report({'WARNING'} if missing or problems else {'INFO'},
+                        f"No resources gathered. {len(missing)} missing, {len(problems)} skipped or failed.")
+            return {'CANCELLED'}
+        self.report({'WARNING'} if missing or problems else {'INFO'},
+                    f"Gathered {copied} files, relinked {relinked}, {len(missing)} missing, {len(problems)} skipped or failed.")
         return {'FINISHED'}
 
 
 def menu_func(self, context):
-    self.layout.operator(GatherResourcesOperator.bl_idname, text="Gather Resources")
+    self.layout.operator_context = 'INVOKE_DEFAULT'
+    self.layout.operator(GatherResourcesOperator.bl_idname)
 
 
 def register():
     bpy.utils.register_class(GatherResourcesOperator)
-    bpy.types.TOPBAR_MT_file_external_data.prepend(menu_func)  # Use prepend to insert at the top
+    bpy.types.TOPBAR_MT_file_external_data.prepend(menu_func)
+
 
 def unregister():
-    bpy.utils.unregister_class(GatherResourcesOperator)
     bpy.types.TOPBAR_MT_file_external_data.remove(menu_func)
-
-
-if __name__ == "__main__":
-    register()
+    bpy.utils.unregister_class(GatherResourcesOperator)
