@@ -1,0 +1,47 @@
+name: Publish Blender extension
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/release-notes/v0.6.4.md']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and validate the ZIP
+        run: |
+          asset=blender-4.5.8-linux-x64.tar.xz
+          base=https://download.blender.org/release/Blender4.5
+          curl -fsSL --retry 3 "$base/$asset" -o "$RUNNER_TEMP/$asset"
+          curl -fsSL --retry 3 "$base/blender-4.5.8.sha256" -o "$RUNNER_TEMP/blender.sha256"
+          (
+            cd "$RUNNER_TEMP"
+            awk -v asset="$asset" '$2 == asset || $2 == "*" asset' blender.sha256 | sha256sum --check --strict
+            tar -xf "$asset"
+          )
+          blender="$RUNNER_TEMP/blender-4.5.8-linux-x64/blender"
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("blender_manifest.toml", "rb"))["version"])')"
+          "$blender" -b --factory-startup --python-exit-code 1 --python tests/blender_gather.py
+          "$blender" -b --factory-startup --command extension build --output-dir "$RUNNER_TEMP"
+          "$blender" -b --factory-startup --command extension validate "$RUNNER_TEMP/gather_resources-$version.zip"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("blender_manifest.toml", "rb"))["version"])')"
+          tag="v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            exit 0
+          fi
+          gh release create "$tag" "$RUNNER_TEMP/gather_resources-$version.zip" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Gather Resources $version" --notes-file ".github/release-notes/$tag.md"
