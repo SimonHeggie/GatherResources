@@ -49,6 +49,27 @@ def layout_properties(*, operator=False):
     }
 
 
+def transfer_property(name, *, operator=False):
+    return bpy.props.EnumProperty(
+        name=name,
+        items=[
+            ("COPY", "Copy", "Keep the original media"),
+            ("MOVE", "Move", "Save the relinked blend file before removing original media"),
+        ],
+        default="COPY",
+        options={'SKIP_SAVE'} if operator else set(),
+    )
+
+
+def remove_empty_folders_property(*, operator=False):
+    return bpy.props.BoolProperty(
+        name="Remove Empty Source Folders",
+        description="Remove folders that directly held moved files if they are empty after the move",
+        default=False,
+        options={'SKIP_SAVE'} if operator else set(),
+    )
+
+
 def draw_layout(layout, settings):
     layout.use_property_split = True
     layout.use_property_decorate = False
@@ -71,9 +92,10 @@ def addon_preferences(context):
 
 def apply_defaults(operator, preferences):
     if preferences is not None:
-        for name in LAYOUT_FIELDS:
+        for name in (*LAYOUT_FIELDS, "mode", "remove_empty_source_folders"):
             if not operator.properties.is_property_set(name):
-                setattr(operator, name, getattr(preferences, name))
+                setting = "default_transfer" if name == "mode" else name
+                setattr(operator, name, getattr(preferences, setting))
 
 
 def remember_setup(operator, context, preferences):
@@ -87,21 +109,18 @@ class GatherResourcesPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
     __annotations__ = layout_properties()
 
-    default_transfer: bpy.props.EnumProperty(
-        name="Default Transfer",
-        items=[
-            ("COPY", "Copy", "Keep the original media and save the updated paths when ready"),
-            ("MOVE", "Move", "Ask before saving the relinked blend file and removing the original media"),
-        ],
-        default="COPY",
-    )
+    default_transfer: transfer_property("Default Transfer")
+    remove_empty_source_folders: remove_empty_folders_property()
     show_setup: bpy.props.BoolProperty(
         name="Show Setup on Next Gather",
-        description="Show the setup dialog the next time Gather Resources runs in Copy mode",
+        description="Show the setup dialog the next time Gather Resources runs",
         default=True,
     )
 
     def draw(self, context):
         draw_layout(self.layout, self)
         self.layout.prop(self, "default_transfer")
+        row = self.layout.row()
+        row.enabled = self.default_transfer == "MOVE"
+        row.prop(self, "remove_empty_source_folders")
         self.layout.prop(self, "show_setup")

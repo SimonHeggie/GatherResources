@@ -173,15 +173,15 @@ def test_move(root):
     project = root / "move.blend"
     bpy.ops.wm.save_as_mainfile(filepath=str(project))
 
-    assert bpy.ops.file.gather_resources_move() == {'CANCELLED'}
+    assert bpy.ops.file.gather_resources(mode="MOVE", remove_empty_source_folders=True) == {'CANCELLED'}
     assert original.is_file() and path_for(image.filepath) == original
     bpy.data.images.remove(missing)
 
-    assert bpy.ops.file.gather_resources_move() == {'FINISHED'}
+    assert bpy.ops.file.gather_resources(mode="MOVE") == {'FINISHED'}
     assert not original.exists() and unrelated.is_file()
     bpy.ops.wm.open_mainfile(filepath=str(project))
     assert within(bpy.data.images["Move this"].filepath, root / "textures").is_file()
-    assert bpy.ops.file.gather_resources_move() == {'FINISHED'}
+    assert bpy.ops.file.gather_resources(mode="MOVE") == {'FINISHED'}
 
 
 def test_layouts(root):
@@ -218,7 +218,7 @@ def test_layouts(root):
     assert not (root / "Ignored").exists()
     assert original.is_file()
 
-    assert bpy.ops.file.gather_resources_move(use_collection_folder=False, retain_hierarchy=False) == {'FINISHED'}
+    assert bpy.ops.file.gather_resources(mode="MOVE", use_collection_folder=False, retain_hierarchy=False) == {'FINISHED'}
     assert path_for(image.filepath) == root / "rabbit.png"
     assert not (root / "rocket" / "rabbit.png").exists()
     assert original.is_file()
@@ -265,6 +265,39 @@ def test_flat_groups(root):
     assert set(output.iterdir()) == before
 
 
+def test_empty_source_folders(root):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    kept_by_default = write_image(root / "Default Template" / "default.png", 1)
+    load_image(kept_by_default, "Keep empty by default")
+    project = root / "empty-folders.blend"
+    bpy.ops.wm.save_as_mainfile(filepath=str(project))
+    assert bpy.ops.file.gather_resources(mode="MOVE") == {'FINISHED'}
+    assert not kept_by_default.exists()
+    assert kept_by_default.parent.is_dir()
+
+    single = write_image(root / "Parent" / "Leaf" / "single.png", 2)
+    ancestor_file = write_image(root / "Direct Parent" / "parent.png", 3)
+    descendant_file = write_image(ancestor_file.parent / "Child" / "child.png", 4)
+    nonempty = write_image(root / "Keep Media Folder" / "gathered.png", 5)
+    unreferenced = nonempty.with_name(".unreferenced")
+    unreferenced.write_text("Unrelated project data")
+    template = root / "Keep Template"
+    template.mkdir()
+    for path in (single, ancestor_file, descendant_file, nonempty):
+        load_image(path, path.name)
+    assert bpy.ops.file.gather_resources(mode="MOVE", remove_empty_source_folders=True) == {'FINISHED'}
+
+    assert not single.parent.exists()
+    assert single.parent.parent.is_dir()
+    assert not ancestor_file.parent.exists()
+    assert not nonempty.exists()
+    assert unreferenced.read_text() == "Unrelated project data"
+    assert kept_by_default.parent.is_dir() and template.is_dir()
+    bpy.ops.wm.open_mainfile(filepath=str(project))
+    for name in ("single.png", "parent.png", "child.png", "gathered.png"):
+        assert within(bpy.data.images[name].filepath, root / "textures").is_file()
+
+
 if __name__ == "__main__":
     gather_resources.register()
     with TemporaryDirectory() as temporary:
@@ -272,6 +305,7 @@ if __name__ == "__main__":
         for name, test in (
             ("copy", test_copy),
             ("move", test_move),
+            ("prune", test_empty_source_folders),
             ("layouts", test_layouts),
             ("flat", test_flat_groups),
         ):

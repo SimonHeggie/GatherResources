@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 import filecmp
+from errno import EEXIST, ENOTEMPTY
 
 import bpy
 
@@ -9,7 +10,7 @@ from .path_logic import collection_folders
 from .resources import absolute_path, scan_resources
 from .settings import (
     GatherResourcesPreferences, LAYOUT_FIELDS, addon_preferences, apply_defaults, draw_layout,
-    layout_properties, remember_setup,
+    layout_properties, remember_setup, remove_empty_folders_property, transfer_property,
 )
 from .transfer import DestinationPlanner, copy_media, destination_root, file_signature
 
@@ -17,10 +18,12 @@ from .transfer import DestinationPlanner, copy_media, destination_root, file_sig
 class GatherResourcesOperator(bpy.types.Operator):
     bl_idname = "file.gather_resources"
     bl_label = "Gather Resources"
-    bl_description = "Copy project media and relink it to the gathered files"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_description = "Collect and relink project media. Shift-click to choose settings for this run"
+    bl_options = set()
     __annotations__ = layout_properties(operator=True)
 
+    mode: transfer_property("Transfer", operator=True)
+    remove_empty_source_folders: remove_empty_folders_property(operator=True)
     setup: bpy.props.BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     def invoke(self, context, event):
@@ -29,70 +32,81 @@ class GatherResourcesOperator(bpy.types.Operator):
             return {'CANCELLED'}
         preferences = addon_preferences(context)
         apply_defaults(self, preferences)
-        if invoke_in_workspace(self, context):
-            return {'CANCELLED'}
-        if preferences is not None and preferences.show_setup:
-            self.setup = True
+        self.setup = preferences is not None and preferences.show_setup
+        if self.setup or self.mode == "MOVE" or event.shift:
             return context.window_manager.invoke_props_dialog(self, width=460)
         return self.execute(context)
 
     def draw(self, context):
-        draw_layout(self.layout, self)
+        layout = self.layout
+        layout.prop(self, "mode", expand=True)
+        draw_layout(layout, self)
+        if self.mode == "MOVE":
+            layout.separator()
+            layout.prop(self, "remove_empty_source_folders")
+            layout.label(text="Saves the new paths before removing originals.", icon="INFO")
 
     def execute(self, context):
-        apply_defaults(self, addon_preferences(context))
-        return gather(self, context, moving=False)
+        preferences = addon_preferences(context)
+        apply_defaults(self, preferences)
+        if self.mode == "MOVE":
+            result = gather(self, context, moving=True)
+        else:
+            values = {name: getattr(self, name) for name in LAYOUT_FIELDS}
+            try:
+                with context.temp_override(**workspace_editor(context)):
+                    result = bpy.ops.file.gather_resources_copy('EXEC_DEFAULT', True, **values)
+            except RuntimeError as error:
+                self.report({'ERROR'}, str(error).removeprefix("Error: ").strip())
+                return {'CANCELLED'}
+        if 'FINISHED' in result and self.setup and preferences is not None:
+            remember_setup(self, context, preferences)
+        return result
 
 
-class MoveResourcesOperator(bpy.types.Operator):
-    bl_idname = "file.gather_resources_move"
-    bl_label = "Move Resources"
-    bl_description = "Save the relinked blend file, then remove the original media"
-    bl_options = set()
+class GatherResourcesCopyOperator(bpy.types.Operator):
+    bl_idname = "file.gather_resources_copy"
+    bl_label = "Gather Resources"
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
     __annotations__ = layout_properties(operator=True)
-
-    def invoke(self, context, event):
-        if not bpy.data.filepath:
-            self.report({'ERROR'}, "Save your .blend file first")
-            return {'CANCELLED'}
-        apply_defaults(self, addon_preferences(context))
-        return context.window_manager.invoke_props_dialog(self, width=460)
 
     def draw(self, context):
         draw_layout(self.layout, self)
-        self.layout.separator()
-        self.layout.label(text="Saves this .blend before removing source files.", icon="INFO")
-        self.layout.label(text="Other projects may still reference those originals.")
 
     def execute(self, context):
-        apply_defaults(self, addon_preferences(context))
-        return gather(self, context, moving=True)
+        return gather(self, context, moving=False)
 
 
-def invoke_in_workspace(operator, context):
-    """Give operations started from the global File menu an editor for the redo panel."""
+def workspace_editor(context):
+    """Give a Copy from the global File menu an editor for the redo panel."""
     if bpy.app.background or not context.window or (context.area and context.area.type != 'TOPBAR'):
-        return False
+        return {}
 
-    window = context.window
-    screen = window.screen
-    areas = [area for area in screen.areas if area.type in {'VIEW_3D', 'NODE_EDITOR', 'SEQUENCE_EDITOR', 'IMAGE_EDITOR', 'CLIP_EDITOR'}]
+    editors = {'VIEW_3D', 'NODE_EDITOR', 'SEQUENCE_EDITOR', 'IMAGE_EDITOR', 'CLIP_EDITOR'}
+    areas = [area for area in context.window.screen.areas if area.type in editors]
     if not areas:
-        return False
+        return {}
     area = max(areas, key=lambda item: item.width * item.height)
-    region = next((region for region in area.regions if region.type == 'WINDOW'), None)
+    region = next((item for item in area.regions if item.type == 'WINDOW'), None)
     if region is None:
-        return False
-    values = {name: getattr(operator, name) for name in LAYOUT_FIELDS if operator.properties.is_property_set(name)}
+        return {}
+    return {"area": area, "region": region}
 
-    def invoke():
-        if window in list(bpy.context.window_manager.windows) and window.screen == screen and area in list(screen.areas):
-            with bpy.context.temp_override(window=window, area=area, region=region):
-                bpy.ops.file.gather_resources('INVOKE_DEFAULT', **values)
 
-    # Run after the menu operator closes so Blender registers a top-level undo step.
-    bpy.app.timers.register(invoke)
-    return True
+def prune_empty_source_folders(folders, protected):
+    removed = 0
+    for folder in sorted(folders, key=lambda path: (-len(path.parts), str(path))):
+        try:
+            if folder in protected or folder.resolve() != folder:
+                continue
+            folder.rmdir()
+            removed += 1
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            if error.errno not in {ENOTEMPTY, EEXIST}:
+                print(f"Gather Resources: Source folder kept: {folder}: {error}")
+    return removed
 
 
 def gather(operator, context, *, moving):
@@ -167,7 +181,6 @@ def gather(operator, context, *, moving):
         operator.report({'WARNING'}, "A relink failed. Original files were kept.")
         return {'CANCELLED'}
 
-    removed = 0
     if moving and (relinked or originals):
         try:
             result = bpy.ops.wm.save_mainfile()
@@ -184,6 +197,8 @@ def gather(operator, context, *, moving):
         }
         collected = {path.resolve() for _, _, destinations in ready for path in destinations}
         filecmp.clear_cache()
+        removed = 0
+        vacated = set()
         for source, (destination, signature) in originals.items():
             try:
                 resolved = source.resolve()
@@ -193,18 +208,17 @@ def gather(operator, context, *, moving):
                     raise OSError("Source or destination changed after collecting")
                 source.unlink()
                 removed += 1
+                vacated.add(source.parent)
             except OSError as error:
                 print(f"Gather Resources: Original kept: {source}: {error}")
         kept = len(originals) - removed
         message = f"Gathered {copied} files, relinked {relinked}, removed {removed} originals, kept {kept}."
+        if operator.remove_empty_source_folders:
+            count = prune_empty_source_folders(vacated, {project.parent, root})
+            message += f" Removed {count} empty source folders."
         operator.report({'WARNING'} if kept else {'INFO'}, message)
         return {'FINISHED'}
 
-    if not moving and operator.setup:
-        preferences = addon_preferences(context)
-        if preferences is not None:
-            remember_setup(operator, context, preferences)
-        operator.setup = False
     if not ready:
         operator.report({'WARNING'} if missing or problems else {'INFO'},
                     f"No resources gathered. {len(missing)} missing, {len(problems)} skipped or failed.")
@@ -217,16 +231,10 @@ def gather(operator, context, *, moving):
 def menu_func(self, context):
     layout = self.layout
     layout.operator_context = 'INVOKE_DEFAULT'
-    preferences = addon_preferences(context)
-    if preferences is not None and preferences.default_transfer == "MOVE":
-        layout.operator(MoveResourcesOperator.bl_idname, text="Gather Resources (Move)")
-        layout.operator(GatherResourcesOperator.bl_idname, text="Copy Resources")
-    else:
-        layout.operator(GatherResourcesOperator.bl_idname)
-        layout.operator(MoveResourcesOperator.bl_idname)
+    layout.operator(GatherResourcesOperator.bl_idname)
 
 
-classes = (GatherResourcesPreferences, GatherResourcesOperator, MoveResourcesOperator)
+classes = (GatherResourcesPreferences, GatherResourcesCopyOperator, GatherResourcesOperator)
 
 
 def register():
