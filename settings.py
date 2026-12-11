@@ -5,6 +5,12 @@ LAYOUT_FIELDS = (
     "use_collection_folder", "folder", "retain_hierarchy", "lookup_folder",
     "trim_single_child_folders", "max_path_length",
 )
+PREFERENCE_FIELDS = (
+    *((name, name) for name in LAYOUT_FIELDS),
+    ("mode", "default_transfer"),
+    ("remove_empty_source_folders", "remove_empty_source_folders"),
+    ("remove_empty_parents", "remove_empty_parents"),
+)
 
 
 def layout_properties(*, operator=False):
@@ -70,6 +76,15 @@ def remove_empty_folders_property(*, operator=False):
     )
 
 
+def remove_empty_parents_property(*, operator=False):
+    return bpy.props.BoolProperty(
+        name="Remove Empty Parents",
+        description="Continue removing empty parent folders above the moved files, including above the lookup folder",
+        default=True,
+        options={'SKIP_SAVE'} if operator else set(),
+    )
+
+
 def draw_layout(layout, settings):
     layout.use_property_split = True
     layout.use_property_decorate = False
@@ -85,6 +100,13 @@ def draw_layout(layout, settings):
     layout.prop(settings, "max_path_length")
 
 
+def draw_cleanup(layout, settings):
+    layout.prop(settings, "remove_empty_source_folders")
+    row = layout.row()
+    row.enabled = settings.remove_empty_source_folders
+    row.prop(settings, "remove_empty_parents")
+
+
 def addon_preferences(context):
     addon = context.preferences.addons.get(__package__)
     return addon.preferences if addon else None
@@ -92,17 +114,21 @@ def addon_preferences(context):
 
 def apply_defaults(operator, preferences):
     if preferences is not None:
-        for name in (*LAYOUT_FIELDS, "mode", "remove_empty_source_folders"):
+        for name, setting in PREFERENCE_FIELDS:
             if not operator.properties.is_property_set(name):
-                setting = "default_transfer" if name == "mode" else name
                 setattr(operator, name, getattr(preferences, setting))
 
 
 def remember_setup(operator, context, preferences):
-    for name in LAYOUT_FIELDS:
-        setattr(preferences, name, getattr(operator, name))
+    for name, setting in PREFERENCE_FIELDS:
+        setattr(preferences, setting, getattr(operator, name))
     preferences.show_setup = False
     context.preferences.is_dirty = True
+    if context.preferences.use_preferences_save:
+        try:
+            bpy.ops.wm.save_userpref()
+        except RuntimeError as error:
+            operator.report({'WARNING'}, f"Gather settings are active. Could not save Blender preferences: {error}")
 
 
 class GatherResourcesPreferences(bpy.types.AddonPreferences):
@@ -111,6 +137,7 @@ class GatherResourcesPreferences(bpy.types.AddonPreferences):
 
     default_transfer: transfer_property("Default Transfer")
     remove_empty_source_folders: remove_empty_folders_property()
+    remove_empty_parents: remove_empty_parents_property()
     show_setup: bpy.props.BoolProperty(
         name="Show Setup on Next Gather",
         description="Show the setup dialog the next time Gather Resources runs",
@@ -120,7 +147,7 @@ class GatherResourcesPreferences(bpy.types.AddonPreferences):
     def draw(self, context):
         draw_layout(self.layout, self)
         self.layout.prop(self, "default_transfer")
-        row = self.layout.row()
-        row.enabled = self.default_transfer == "MOVE"
-        row.prop(self, "remove_empty_source_folders")
+        cleanup = self.layout.column()
+        cleanup.enabled = self.default_transfer == "MOVE"
+        draw_cleanup(cleanup, self)
         self.layout.prop(self, "show_setup")

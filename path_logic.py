@@ -38,15 +38,17 @@ def source_folders(source, project, collection, lookup_name):
     return parts[-3:]
 
 
-def collection_folders(resources, project, collection, retain_hierarchy, trim_single_child_folders, lookup):
+def lookup_folder_name(lookup):
+    name = lookup.strip()
+    if any(char in name for char in "/\\") or name in {".", ".."}:
+        raise ValueError("Enter one folder name for Lookup Folder")
+    return name.casefold()
+
+
+def collection_folders(resources, project, collection, retain_hierarchy, trim_single_child_folders, lookup_name):
     paths = {media.path for resource in resources for media in resource.files}
     if not retain_hierarchy:
         return dict.fromkeys(paths, Path())
-
-    lookup_name = lookup.strip()
-    if any(char in lookup_name for char in "/\\") or lookup_name in {".", ".."}:
-        raise ValueError("Enter one folder name for Lookup Folder")
-    lookup_name = lookup_name.casefold()
 
     folders = {path: source_folders(path, project, collection, lookup_name) for path in paths}
     if not trim_single_child_folders:

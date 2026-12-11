@@ -3,14 +3,16 @@
 
 import filecmp
 from errno import EEXIST, ENOTEMPTY
+from pathlib import Path
 
 import bpy
 
-from .path_logic import collection_folders
+from .path_logic import collection_folders, lookup_folder_name
 from .resources import absolute_path, scan_resources
 from .settings import (
-    GatherResourcesPreferences, LAYOUT_FIELDS, addon_preferences, apply_defaults, draw_layout,
-    layout_properties, remember_setup, remove_empty_folders_property, transfer_property,
+    GatherResourcesPreferences, LAYOUT_FIELDS, addon_preferences, apply_defaults, draw_cleanup,
+    draw_layout, layout_properties, remember_setup, remove_empty_folders_property,
+    remove_empty_parents_property, transfer_property,
 )
 from .transfer import DestinationPlanner, copy_media, destination_root, file_signature
 
@@ -18,12 +20,13 @@ from .transfer import DestinationPlanner, copy_media, destination_root, file_sig
 class GatherResourcesOperator(bpy.types.Operator):
     bl_idname = "file.gather_resources"
     bl_label = "Gather Resources"
-    bl_description = "Collect and relink project media. Shift-click to choose settings for this run"
+    bl_description = "Collect and relink project media. Shift-click to edit the saved settings"
     bl_options = set()
     __annotations__ = layout_properties(operator=True)
 
     mode: transfer_property("Transfer", operator=True)
     remove_empty_source_folders: remove_empty_folders_property(operator=True)
+    remove_empty_parents: remove_empty_parents_property(operator=True)
     setup: bpy.props.BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     def invoke(self, context, event):
@@ -32,8 +35,8 @@ class GatherResourcesOperator(bpy.types.Operator):
             return {'CANCELLED'}
         preferences = addon_preferences(context)
         apply_defaults(self, preferences)
-        self.setup = preferences is not None and preferences.show_setup
-        if self.setup or self.mode == "MOVE" or event.shift:
+        self.setup = bool(event.shift or (preferences is not None and preferences.show_setup))
+        if self.setup:
             return context.window_manager.invoke_props_dialog(self, width=460)
         return self.execute(context)
 
@@ -43,25 +46,28 @@ class GatherResourcesOperator(bpy.types.Operator):
         draw_layout(layout, self)
         if self.mode == "MOVE":
             layout.separator()
-            layout.prop(self, "remove_empty_source_folders")
+            draw_cleanup(layout, self)
             layout.label(text="Saves the new paths before removing originals.", icon="INFO")
 
     def execute(self, context):
         preferences = addon_preferences(context)
         apply_defaults(self, preferences)
-        if self.mode == "MOVE":
-            result = gather(self, context, moving=True)
-        else:
-            values = {name: getattr(self, name) for name in LAYOUT_FIELDS}
+        if self.setup and preferences is not None:
             try:
-                with context.temp_override(**workspace_editor(context)):
-                    result = bpy.ops.file.gather_resources_copy('EXEC_DEFAULT', True, **values)
-            except RuntimeError as error:
-                self.report({'ERROR'}, str(error).removeprefix("Error: ").strip())
+                collection_location(self)
+            except (OSError, ValueError) as error:
+                self.report({'ERROR'}, str(error))
                 return {'CANCELLED'}
-        if 'FINISHED' in result and self.setup and preferences is not None:
             remember_setup(self, context, preferences)
-        return result
+        if self.mode == "MOVE":
+            return gather(self, context, moving=True)
+        values = {name: getattr(self, name) for name in LAYOUT_FIELDS}
+        try:
+            with context.temp_override(**workspace_editor(context)):
+                return bpy.ops.file.gather_resources_copy('EXEC_DEFAULT', True, **values)
+        except RuntimeError as error:
+            self.report({'ERROR'}, str(error).removeprefix("Error: ").strip())
+            return {'CANCELLED'}
 
 
 class GatherResourcesCopyOperator(bpy.types.Operator):
@@ -93,34 +99,44 @@ def workspace_editor(context):
     return {"area": area, "region": region}
 
 
-def prune_empty_source_folders(folders, protected):
+def prune_empty_source_folders(folders, protected, *, include_parents):
     removed = 0
     for folder in sorted(folders, key=lambda path: (-len(path.parts), str(path))):
-        try:
-            if folder in protected or folder.resolve() != folder:
-                continue
-            folder.rmdir()
+        while folder not in protected and folder != folder.parent:
+            try:
+                if folder.resolve() != folder:
+                    break
+                folder.rmdir()
+            except FileNotFoundError:
+                break
+            except OSError as error:
+                if error.errno not in {ENOTEMPTY, EEXIST}:
+                    print(f"Gather Resources: Source folder kept: {folder}: {error}")
+                break
             removed += 1
-        except FileNotFoundError:
-            continue
-        except OSError as error:
-            if error.errno not in {ENOTEMPTY, EEXIST}:
-                print(f"Gather Resources: Source folder kept: {folder}: {error}")
+            if not include_parents:
+                break
+            folder = folder.parent
     return removed
 
 
-def gather(operator, context, *, moving):
+def collection_location(operator):
     if not bpy.data.filepath:
-        operator.report({'ERROR'}, "Save your .blend file first")
-        return {'CANCELLED'}
+        raise ValueError("Save your .blend file first")
 
     project = absolute_path(bpy.data.filepath)
+    root = destination_root(project.parent, operator.folder) if operator.use_collection_folder else project.parent
+    lookup_name = lookup_folder_name(operator.lookup_folder) if operator.retain_hierarchy else ""
+    return project, root, lookup_name
+
+
+def gather(operator, context, *, moving):
     try:
-        root = destination_root(project.parent, operator.folder) if operator.use_collection_folder else project.parent
+        project, root, lookup_name = collection_location(operator)
         resources, problems = scan_resources()
         folders = collection_folders(
             resources, project.parent, root, operator.retain_hierarchy,
-            operator.trim_single_child_folders, operator.lookup_folder,
+            operator.trim_single_child_folders, lookup_name,
         )
     except (OSError, ValueError) as error:
         operator.report({'ERROR'}, str(error))
@@ -214,7 +230,9 @@ def gather(operator, context, *, moving):
         kept = len(originals) - removed
         message = f"Gathered {copied} files, relinked {relinked}, removed {removed} originals, kept {kept}."
         if operator.remove_empty_source_folders:
-            count = prune_empty_source_folders(vacated, {project.parent, root})
+            count = prune_empty_source_folders(
+                vacated, {project.parent, root, Path.home()}, include_parents=operator.remove_empty_parents,
+            )
             message += f" Removed {count} empty source folders."
         operator.report({'WARNING'} if kept else {'INFO'}, message)
         return {'FINISHED'}

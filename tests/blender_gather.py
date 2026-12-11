@@ -6,6 +6,7 @@ import sys
 import zlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 import bpy
 
@@ -285,7 +286,9 @@ def test_empty_source_folders(root):
     template.mkdir()
     for path in (single, ancestor_file, descendant_file, nonempty):
         load_image(path, path.name)
-    assert bpy.ops.file.gather_resources(mode="MOVE", remove_empty_source_folders=True) == {'FINISHED'}
+    assert bpy.ops.file.gather_resources(
+        mode="MOVE", remove_empty_source_folders=True, remove_empty_parents=False,
+    ) == {'FINISHED'}
 
     assert not single.parent.exists()
     assert single.parent.parent.is_dir()
@@ -298,6 +301,72 @@ def test_empty_source_folders(root):
         assert within(bpy.data.images[name].filepath, root / "textures").is_file()
 
 
+def test_empty_parents(root):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    group = root / "folder"
+    source = write_image(group / "pig" / "duck" / "boat.png", 19)
+    untouched = group / "Empty Template"
+    untouched.mkdir()
+    image = load_image(source, "Boat")
+    project = root / "parents.blend"
+    bpy.ops.wm.save_as_mainfile(filepath=str(project))
+    assert bpy.ops.file.gather_resources(
+        mode="MOVE", lookup_folder="duck", remove_empty_source_folders=True,
+    ) == {'FINISHED'}
+    assert path_for(image.filepath) == root / "textures" / "boat.png"
+    assert not (group / "pig").exists()
+    assert untouched.is_dir()
+    assert project.is_file()
+
+
+def test_setup_preferences(root):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    blender_prefs = bpy.context.preferences
+    blender_prefs.use_preferences_save = False
+    addon = blender_prefs.addons.new()
+    addon.module = "gather_resources"
+    prefs = addon.preferences
+    assert prefs.show_setup and prefs.default_transfer == "COPY"
+    assert not prefs.remove_empty_source_folders and prefs.remove_empty_parents
+    bpy.ops.wm.save_as_mainfile(filepath=str(root / "preferences.blend"))
+
+    def invoke(shift=False):
+        instance = SimpleNamespace(
+            properties=SimpleNamespace(is_property_set=lambda name: False),
+            execute=lambda context: {'FINISHED'},
+        )
+        context = SimpleNamespace(
+            preferences=blender_prefs,
+            window_manager=SimpleNamespace(invoke_props_dialog=lambda operator, width: {'RUNNING_MODAL'}),
+        )
+        result = gather_resources.GatherResourcesOperator.invoke(instance, context, SimpleNamespace(shift=shift))
+        return result, instance
+
+    assert invoke()[0] == {'RUNNING_MODAL'}
+    # The chosen settings should be available even when this file has no external media.
+    assert bpy.ops.file.gather_resources(
+        setup=True, mode="MOVE", folder="Footage", lookup_folder="duck",
+        remove_empty_source_folders=True, remove_empty_parents=False,
+    ) == {'CANCELLED'}
+    assert not prefs.show_setup and prefs.default_transfer == "MOVE"
+    assert prefs.folder == "Footage" and prefs.lookup_folder == "duck"
+    assert prefs.remove_empty_source_folders and not prefs.remove_empty_parents
+    result, operator = invoke()
+    assert result == {'FINISHED'} and operator.mode == "MOVE"
+    assert operator.folder == "Footage" and not operator.remove_empty_parents
+    assert invoke(shift=True)[0] == {'RUNNING_MODAL'}
+
+    prefs.show_setup = True
+    assert invoke()[0] == {'RUNNING_MODAL'}
+    try:
+        bpy.ops.file.gather_resources(setup=True, folder="../invalid")
+    except RuntimeError as error:
+        assert "relative" in str(error)
+    else:
+        raise AssertionError("An invalid destination was accepted")
+    assert prefs.show_setup and prefs.folder == "Footage"
+
+
 if __name__ == "__main__":
     gather_resources.register()
     with TemporaryDirectory() as temporary:
@@ -306,8 +375,10 @@ if __name__ == "__main__":
             ("copy", test_copy),
             ("move", test_move),
             ("prune", test_empty_source_folders),
+            ("parents", test_empty_parents),
             ("layouts", test_layouts),
             ("flat", test_flat_groups),
+            ("preferences", test_setup_preferences),
         ):
             directory = root / name
             directory.mkdir()

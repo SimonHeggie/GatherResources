@@ -33,9 +33,9 @@ Once installed and enabled:
 
 **File → External Data → Gather Resources**
 
-Save your `.blend` first. **Gather Resources** opens setup the first time you use it. It runs directly after setup, with the Copy layout in Blender’s **Adjust Last Operation** panel at the bottom left of supported editors. Press **F9** to reopen that panel. Adjusting the operation updates the relinked paths and may leave files copied by the previous settings on disk.
+Save your `.blend` first. **Gather Resources** opens setup the first time you use it. Confirming setup stores all the options in the add-on preferences. Later runs use those defaults immediately for Copy or Move. Copy shows its layout in Blender’s **Adjust Last Operation** panel at the bottom left of supported editors. Press **F9** to reopen that panel. Adjusting the operation updates the relinked paths and may leave files copied by the previous settings on disk.
 
-The same layout controls are available under **Edit → Preferences → Add-ons → Gather Resources**. These settings supply defaults for new runs. Hold **Shift** while choosing **Gather Resources** to pick settings for one run, or enable **Show Setup on Next Gather** in preferences.
+The same layout controls are available under **Edit → Preferences → Add-ons → Gather Resources**. These settings supply defaults for new runs. Hold **Shift** while choosing **Gather Resources** to reopen setup and edit the saved settings, or enable **Show Setup on Next Gather** in preferences.
 
 - **Use Collection Folder** puts the media under a folder such as `textures/` or `(Footage)/`. Turning it off places the resulting paths directly beside the saved project.
 - **Retain Source Hierarchy** keeps project-relative folders. For media outside the project, Gather Resources builds the hierarchy below a recognized asset folder such as `media`, or keeps up to three nearby folders. Turning this setting off gathers every file into one flat directory.
@@ -43,7 +43,7 @@ The same layout controls are available under **Edit → Preferences → Add-ons 
 - **Collapse Single-Child Folders** keeps the branching folders and the final source folder for the files being gathered. A lone `duck/bee/rocket/rabbit.png` becomes `rocket/rabbit.png`.
 - **Maximum Path Length** defaults to 240 characters and counts the full destination path. Gather Resources drops outer source folders when needed. It reports a skipped resource if the collection folder and filename already exceed the limit.
 
-Choose **Copy** or **Move** in the Gather Resources dialog. Move always asks for confirmation and saves the relinked `.blend` before removing originals so reopening the project uses the new locations. Use it for media exclusive to this project. Missing media or collection failures leave the originals in place. **Remove Empty Source Folders** is off by default. When enabled, it removes only folders that directly held successfully moved files and are now empty. For Copy, save the `.blend` when you are happy with the updated paths.
+Choose **Copy** or **Move** in the Gather Resources dialog. Move saves the relinked `.blend` before removing originals so reopening the project uses the new locations. Use it for media exclusive to this project. Missing media or collection failures leave the originals in place. **Remove Empty Source Folders** is off by default. When enabled, it removes folders that held successfully moved files and are now empty. **Remove Empty Parents** is enabled within that option by default and continues up the emptied source chain, including above the lookup folder. Cleanup stops at a folder that still contains something, the project or collection folder, or your home folder. For Copy, save the `.blend` when you are happy with the updated paths.
 
 Grouped media gets a shared filename prefix when needed to resolve collisions in the same folder. Gather Resources exports packed stills and tiles, plus any embedded first frame in older sequence datablocks. The remaining sequence frames must be available on disk.
 
