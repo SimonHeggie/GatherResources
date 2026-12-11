@@ -173,23 +173,109 @@ def test_move(root):
     project = root / "move.blend"
     bpy.ops.wm.save_as_mainfile(filepath=str(project))
 
-    assert bpy.ops.file.gather_resources(mode="MOVE") == {'CANCELLED'}
+    assert bpy.ops.file.gather_resources_move() == {'CANCELLED'}
     assert original.is_file() and path_for(image.filepath) == original
     bpy.data.images.remove(missing)
 
-    assert bpy.ops.file.gather_resources(mode="MOVE") == {'FINISHED'}
+    assert bpy.ops.file.gather_resources_move() == {'FINISHED'}
     assert not original.exists() and unrelated.is_file()
     bpy.ops.wm.open_mainfile(filepath=str(project))
     assert within(bpy.data.images["Move this"].filepath, root / "textures").is_file()
-    assert bpy.ops.file.gather_resources(mode="MOVE") == {'FINISHED'}
+    assert bpy.ops.file.gather_resources_move() == {'FINISHED'}
+
+
+def test_layouts(root):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    original = write_image(root / "duck" / "bee" / "rocket" / "rabbit.png", 50)
+    image = load_image(original, "Folder layout")
+    project = root / "layout.blend"
+    bpy.ops.wm.save_as_mainfile(filepath=str(project))
+    assert bpy.ops.file.gather_resources() == {'FINISHED'}
+    assert path_for(image.filepath) == root / "textures" / "duck" / "bee" / "rocket" / "rabbit.png"
+
+    image.filepath = str(original)
+    assert bpy.ops.file.gather_resources(folder="Trimmed", trim_single_child_folders=True) == {'FINISHED'}
+    assert path_for(image.filepath) == root / "Trimmed" / "rocket" / "rabbit.png"
+
+    sibling = load_image(write_image(root / "duck" / "bee" / "plane" / "cloud.png", 60), "Sibling")
+    image.filepath = str(original)
+    assert bpy.ops.file.gather_resources(folder="Branched", trim_single_child_folders=True) == {'FINISHED'}
+    assert path_for(image.filepath) == root / "Branched" / "bee" / "rocket" / "rabbit.png"
+    assert path_for(sibling.filepath) == root / "Branched" / "bee" / "plane" / "cloud.png"
+
+    image.filepath = str(original)
+    assert bpy.ops.file.gather_resources(
+        folder="Budget",
+        max_path_length=len(str(root / "Budget" / "rocket" / "rabbit.png")),
+    ) == {'FINISHED'}
+    assert path_for(image.filepath) == root / "Budget" / "rocket" / "rabbit.png"
+
+    image.filepath = str(original)
+    assert bpy.ops.file.gather_resources(
+        folder="Ignored", use_collection_folder=False, lookup_folder="BEE",
+    ) == {'FINISHED'}
+    assert path_for(image.filepath) == root / "rocket" / "rabbit.png"
+    assert not (root / "Ignored").exists()
+    assert original.is_file()
+
+    assert bpy.ops.file.gather_resources_move(use_collection_folder=False, retain_hierarchy=False) == {'FINISHED'}
+    assert path_for(image.filepath) == root / "rabbit.png"
+    assert not (root / "rocket" / "rabbit.png").exists()
+    assert original.is_file()
+
+
+def test_flat_groups(root):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    a = [write_image(root / "first" / f"shot{n:04d}.png", 10 + n) for n in (1, 2)]
+    b = [write_image(root / "second" / f"shot{n:04d}.png", 20 + n) for n in (1, 2)]
+    c = [write_image(root / "third" / f"shot{n:04d}.png", 30 + n) for n in (3, 4)]
+    seq_a = load_image(a[0], "Sequence A", "SEQUENCE")
+    seq_b = load_image(b[0], "Sequence B", "SEQUENCE")
+    seq_c = load_image(c[0], "Sequence C", "SEQUENCE")
+    strip = image_strip(bpy.context.scene, [b[1], b[0], b[1]], "Reverse strip with repeats")
+    tiles = [write_image(root / "tiles" / f"tile.{n}.png", n - 1000) for n in (1001, 1012)]
+    tiled = load_image(tiles[0], "UDIM tiles", "TILED")
+    tiled.filepath = str(root / "tiles" / "tile.<UDIM>.png")
+    tiled.tiles.new(1012)
+    still = load_image(write_image(root / "still" / "tile.1001.png", 64), "Conflicting still tile")
+
+    bpy.ops.wm.save_as_mainfile(filepath=str(root / "flat.blend"))
+    options = dict(folder="Flat", retain_hierarchy=False)
+    assert bpy.ops.file.gather_resources(**options) == {'FINISHED'}
+    output = root / "Flat"
+    assert all(path.is_file() for path in output.iterdir())
+    assert len({path_for(seq.filepath).name for seq in (seq_a, seq_b, seq_c)}) == 3
+    for image, originals in ((seq_a, a), (seq_b, b), (seq_c, c)):
+        reference = within(image.filepath, output)
+        prefix = reference.name.removesuffix(originals[0].name)
+        expected = {prefix + path.name for path in originals}
+        pattern = gather_resources.path_logic.sequence_name_pattern(reference.name)
+        assert {path.name for path in output.iterdir() if pattern.fullmatch(path.name)} == expected
+        assert all((output / (prefix + src.name)).read_bytes() == src.read_bytes() for src in originals)
+
+    assert path_for(strip.directory) == output
+    assert [path.read_bytes() for path in strip_files(strip)] == [b[1].read_bytes(), b[0].read_bytes(), b[1].read_bytes()]
+    still_destination = within(still.filepath, output)
+    tile_reference = within(tiled.filepath, output)
+    first_tile = tile_reference.with_name(tile_reference.name.replace("<UDIM>", "1001"))
+    assert first_tile != still_destination
+    assert first_tile.read_bytes() == tiles[0].read_bytes()
+    before = set(output.iterdir())
+    assert bpy.ops.file.gather_resources(**options) == {'FINISHED'}
+    assert set(output.iterdir()) == before
 
 
 if __name__ == "__main__":
     gather_resources.register()
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
-        (root / "copy").mkdir()
-        (root / "move").mkdir()
-        test_copy(root / "copy")
-        test_move(root / "move")
+        for name, test in (
+            ("copy", test_copy),
+            ("move", test_move),
+            ("layouts", test_layouts),
+            ("flat", test_flat_groups),
+        ):
+            directory = root / name
+            directory.mkdir()
+            test(directory)
     print("Gather Resources integration tests passed")

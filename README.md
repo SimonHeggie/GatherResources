@@ -33,12 +33,19 @@ Once installed and enabled:
 
 **File → External Data → Gather Resources**
 
-Save your `.blend` first. In the Gather Resources dialog, choose a destination folder relative to the `.blend` and a transfer mode.
+Save your `.blend` first. **Gather Resources** opens setup the first time you use it. It runs directly after setup, with the layout in Blender’s **Adjust Last Operation** panel at the bottom left of supported editors. Press **F9** to reopen that panel. Adjusting the operation updates the relinked paths and may leave files copied by the previous settings on disk.
 
-- **Copy** keeps the original files. Save the `.blend` to keep the updated paths.
-- **Move** saves the relinked `.blend` before removing the original files. Use it for media exclusive to this project. If a file is missing or a resource fails to collect, Gather Resources keeps the originals.
+The same layout controls are available under **Edit → Preferences → Add-ons → Gather Resources**. These settings supply defaults for new runs. Enable **Show Setup on Next Gather** to reopen the initial dialog.
 
-Shader sequences and UDIMs keep their filename patterns. A sequence or tile set that conflicts with existing media goes into its own folder. Gather Resources exports packed stills and tiles, plus any embedded first frame in older sequence datablocks. The remaining sequence frames must be available on disk.
+- **Use Collection Folder** puts the media under a folder such as `textures/` or `(Footage)/`. Turning it off places the resulting paths directly beside the saved project.
+- **Retain Source Hierarchy** keeps project-relative folders. For media outside the project, Gather Resources builds the hierarchy below a recognized asset folder such as `media`, or keeps up to three nearby folders. Turning this setting off gathers every file into one flat directory.
+- **Lookup Folder** starts the hierarchy below the nearest source folder with that name. The match is case-insensitive. Paths without a match use the standard rules.
+- **Collapse Single-Child Folders** keeps the branching folders and the final source folder for the files being gathered. A lone `duck/bee/rocket/rabbit.png` becomes `rocket/rabbit.png`.
+- **Maximum Path Length** defaults to 240 characters and counts the full destination path. Gather Resources drops outer source folders when needed. It reports a skipped resource if the collection folder and filename already exceed the limit.
+
+**Move Resources** opens a confirmation dialog. It saves the relinked `.blend` before removing the original files. Use it for media exclusive to this project. Missing media or collection failures leave the originals in place. For Copy, save the `.blend` when you are happy with the updated paths.
+
+Grouped media gets a shared filename prefix when needed to resolve collisions in the same folder. Gather Resources exports packed stills and tiles, plus any embedded first frame in older sequence datablocks. The remaining sequence frames must be available on disk.
 
 A summary appears in Blender's status bar. Missing paths and individual failures are logged to the terminal.
 

@@ -1,9 +1,8 @@
 import filecmp
 import os
 import shutil
+from collections import defaultdict
 from pathlib import Path, PureWindowsPath
-
-from .path_logic import compute_preserved_subpath
 
 
 def destination_root(project, folder):
@@ -16,9 +15,9 @@ def destination_root(project, folder):
     return root
 
 
-def check_destination(root, destination):
+def check_destination(project, destination):
     for path in (destination, *destination.parents):
-        if path == root:
+        if path == project:
             break
         if path.is_symlink():
             raise OSError(f"Destination points through a symbolic link: {path}")
@@ -32,54 +31,81 @@ def same_contents(media, destination):
     return destination.read_bytes() == media.packed.data
 
 
-def choose_destination(resource, root):
-    first = resource.files[0]
-    if not resource.grouped:
-        source = first.path
-        base = source if source.is_relative_to(root) else root / compute_preserved_subpath(source)
-        target = base
+def group_prefix(index):
+    # Use only letters so an unnumbered sequence never acquires a frame number.
+    letters = ""
+    while index:
+        index, digit = divmod(index - 1, 26)
+        letters = chr(ord("a") + digit) + letters
+    return letters + "_" if letters else ""
+
+
+class DestinationPlanner:
+    def __init__(self, project, root, folders, max_path_length):
+        self.project = project
+        self.root = root
+        self.folders = folders
+        self.max_path_length = max_path_length
+        self.patterns = defaultdict(list)
+
+    def choose(self, resource):
+        first = resource.files[0]
+        parts = self.folders[first.path].parts
         index = 0
-        while target.exists() or target.is_symlink():
-            check_destination(root.parent, target)
-            if same_contents(first, target):
-                break
+        while True:
+            if resource.grouped:
+                prefix = group_prefix(index)
+                filenames = [prefix + media.path.name for media in resource.files]
+                relink_name = prefix + resource.path.name if resource.attribute != "directory" else ""
+            else:
+                suffix = f"_{index:03d}" if index else ""
+                filename = f"{first.path.stem}{suffix}{first.path.suffix}"
+                filenames = [filename]
+                relink_name = filename
+
+            longest = max([relink_name, *filenames], key=len)
+            directory = self.directory_within_limit(parts, longest)
+            files = [directory / name for name in filenames]
+            pattern = resource.filename_pattern(relink_name)
+            names = {os.path.normcase(name) for name in filenames}
+            if self.available(directory, names, pattern, resource.files, files):
+                return directory / relink_name, files, pattern
             index += 1
-            target = base.with_name(f"{base.stem}_{index:03d}{base.suffix}")
-        return target, [target]
 
-    parent = first.path.parent
-    if all(media.packed is None and media.path.parent == parent for media in resource.files):
-        if parent.is_relative_to(root):
-            target = parent if resource.attribute == "directory" else parent / resource.path.name
-            return target, [media.path for media in resource.files]
+    def directory_within_limit(self, parts, longest):
+        for offset in range(len(parts) + 1):
+            directory = self.root.joinpath(*parts[offset:])
+            if len(str(directory / longest)) <= self.max_path_length:
+                check_destination(self.project, directory)
+                if directory.exists() and not directory.is_dir():
+                    continue
+                return directory
+        raise ValueError(f"Cannot fit {longest} within {self.max_path_length} characters at {self.root}")
 
-    # A group keeps its original filenames. Resolve conflicts by giving the
-    # entire sequence, strip or tile set a different directory.
-    base = root / compute_preserved_subpath(first.path).parent
-    if base.name != first.path.stem:
-        base /= first.path.stem
-    directory = base
-    index = 0
-    names = {os.path.normcase(media.path.name) for media in resource.files}
-    while directory.exists() or directory.is_symlink():
-        check_destination(root.parent, directory)
-        if directory.is_dir():
-            existing = {os.path.normcase(entry.name) for entry in directory.iterdir()}
-            if existing <= names and all(
-                same_contents(media, directory / media.path.name)
-                for media in resource.files
-                if os.path.normcase(media.path.name) in existing
-            ):
-                break
-        index += 1
-        directory = base.with_name(f"{base.name}_{index:03d}")
+    def available(self, directory, names, pattern, media, files):
+        for existing_pattern, existing_names in self.patterns[directory]:
+            if any(existing_pattern.fullmatch(name) and name not in existing_names for name in names):
+                return False
 
-    target = directory if resource.attribute == "directory" else directory / resource.path.name
-    return target, [directory / media.path.name for media in resource.files]
+        if pattern and directory.is_dir():
+            for entry in directory.iterdir():
+                name = os.path.normcase(entry.name)
+                if pattern.fullmatch(name) and name not in names:
+                    return False
+
+        return all(
+            (not path.exists() and not path.is_symlink()) or same_contents(item, path)
+            for item, path in zip(media, files)
+        )
+
+    def reserve(self, target, files, pattern):
+        if pattern:
+            names = {os.path.normcase(path.name) for path in files}
+            self.patterns[target.parent].append((pattern, names))
 
 
-def copy_media(media, destination, root):
-    check_destination(root.parent, destination)
+def copy_media(media, destination, project):
+    check_destination(project, destination)
     if destination.exists():
         if same_contents(media, destination):
             return False

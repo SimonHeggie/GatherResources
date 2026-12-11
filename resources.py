@@ -5,6 +5,8 @@ from pathlib import Path
 
 import bpy
 
+from .path_logic import FILENAME_FLAGS, sequence_name_pattern
+
 
 def absolute_path(filepath):
     return Path(os.path.normpath(bpy.path.abspath(filepath)))
@@ -27,12 +29,23 @@ class Resource:
     files: list[MediaFile]
     grouped: bool = False
     is_image: bool = False
+    sequence: bool = False
 
     @property
     def label(self):
         return self.owner.name
 
-    def relink(self, destination):
+    def filename_pattern(self, filename):
+        if self.sequence:
+            return sequence_name_pattern(filename)
+        if self.is_image and self.owner.source == "TILED":
+            pattern = re.escape(filename)
+            pattern = pattern.replace(re.escape("<UDIM>"), r"[1-9][0-9]{3,}")
+            pattern = pattern.replace(re.escape("<UVTILE>"), r"u[0-9]+_v[0-9]+")
+            return re.compile(pattern, FILENAME_FLAGS)
+        return None
+
+    def relink(self, destination, files):
         relative = bpy.path.relpath(str(destination))
         if self.attribute == "directory":
             relative += "" if relative.endswith(("/", "\\")) else os.sep
@@ -53,6 +66,15 @@ class Resource:
         changed = getattr(self.owner, self.attribute) != relative
         if changed:
             setattr(self.owner, self.attribute, relative)
+        if self.attribute == "directory":
+            names = {media.path.name: path.name for media, path in zip(self.files, files)}
+            for element in self.owner.elements:
+                filename = names[element.filename]
+                if element.filename != filename:
+                    element.filename = filename
+                    if element.filename != filename:
+                        raise ValueError(f"Blender could not store the strip filename {filename}")
+                    changed = True
         if absolute_path(getattr(self.owner, self.attribute)) != destination:
             raise ValueError(f"Blender could not store the destination {relative}")
         if self.is_image and (changed or unpacked):
@@ -62,21 +84,16 @@ class Resource:
 
 def sequence_files(first_path, packed):
     """Match Blender's final frame number and its minimum zero padding."""
-    number = re.search(r"[0-9]+(?!.*[0-9])", first_path.stem)
-    if not number:
+    pattern = sequence_name_pattern(first_path.name)
+    if pattern is None:
         return [MediaFile(first_path, packed.get(first_path))]
 
-    prefix = first_path.stem[:number.start()]
-    suffix = first_path.stem[number.end():] + first_path.suffix
-    pattern = re.compile(re.escape(prefix) + r"([0-9]+)" + re.escape(suffix))
-    width = len(number[0])
     paths = {first_path}
     siblings = set(packed)
     if first_path.parent.is_dir():
         siblings.update(first_path.parent.iterdir())
     for path in siblings:
-        match = pattern.fullmatch(path.name)
-        if match and match[1] == str(int(match[1])).zfill(width):
+        if pattern.fullmatch(path.name):
             if path.parent == first_path.parent and (path in packed or path.is_file()):
                 paths.add(path)
     return [MediaFile(path, packed.get(path)) for path in sorted(paths)]
@@ -120,7 +137,12 @@ def image_resource(image):
         path, files = tiled_files(image, path, packed)
     else:
         files = [MediaFile(path, next(iter(packed.values()), None))]
-    return Resource(image, "filepath", path, files, image.source in {"SEQUENCE", "TILED"}, True)
+    return Resource(
+        image, "filepath", path, files,
+        grouped=image.source in {"SEQUENCE", "TILED"},
+        is_image=True,
+        sequence=image.source == "SEQUENCE",
+    )
 
 
 def iter_strips(scene):
@@ -179,6 +201,6 @@ def scan_resources():
         if not cache.library and cache.filepath:
             path = absolute_path(cache.filepath)
             files = sequence_files(path, {}) if cache.is_sequence else [MediaFile(path)]
-            resources.append(Resource(cache, "filepath", path, files, cache.is_sequence))
+            resources.append(Resource(cache, "filepath", path, files, grouped=cache.is_sequence, sequence=cache.is_sequence))
 
     return resources, problems

@@ -1,38 +1,79 @@
-"""
-Path interpretation rules (B-mode last trigger).
-"""
+"""Choose the source directories to reproduce in a collection."""
 
+from collections import defaultdict
+import os
 from pathlib import Path
+import re
 
-ASSET_ROOT_TRIGGERS = {
-    "textures", "texture",
-    "images", "image",
-    "assets", "asset",
-    "resources", "resource",
-    "media", "footage",
-    "source", "sources",
-    "src"
+
+ASSET_ROOT_NAMES = {
+    "textures", "texture", "images", "image", "assets", "asset",
+    "resources", "resource", "media", "footage", "source", "sources", "src",
 }
+FILENAME_FLAGS = re.IGNORECASE if os.name == 'nt' else 0
 
-def compute_preserved_subpath(src: Path) -> Path:
-    """
-    B-mode:
-    - Find last trigger folder
-    - Preserve everything *after* it
-    - If none, use the immediate parent folder
-    """
-    parts = list(src.parts)
-    lower = [p.lower() for p in parts[:-1]]
 
-    last = None
-    for i, p in enumerate(lower):
-        if p in ASSET_ROOT_TRIGGERS:
-            last = i
+def source_folders(source, project, collection, lookup_name):
+    parent_names = source.parent.parts
+    inside_collection = collection != project and source.is_relative_to(collection)
 
-    if last is not None:
-        preserved = parts[last + 1 : -1]
-        return Path(*preserved) / src.name
+    if lookup_name:
+        first = len(collection.parts) - 1 if inside_collection else 0
+        for index in reversed(range(first, len(parent_names))):
+            if parent_names[index].casefold() == lookup_name:
+                return parent_names[index + 1:]
 
-    # Fallback: use immediate parent
-    parent = src.parent.name
-    return Path(parent) / src.name
+    if inside_collection:
+        return source.relative_to(collection).parts[:-1]
+
+    if source.is_relative_to(project):
+        return source.relative_to(project).parts[:-1]
+
+    for index in reversed(range(len(parent_names))):
+        if parent_names[index].casefold() in ASSET_ROOT_NAMES:
+            return parent_names[index + 1:]
+
+    # Keep nearby folders for scattered files without copying the drive or home directory hierarchy.
+    parts = parent_names[1:] if source.anchor else parent_names
+    return parts[-3:]
+
+
+def collection_folders(resources, project, collection, retain_hierarchy, trim_single_child_folders, lookup):
+    paths = {media.path for resource in resources for media in resource.files}
+    if not retain_hierarchy:
+        return dict.fromkeys(paths, Path())
+
+    lookup_name = lookup.strip()
+    if any(char in lookup_name for char in "/\\") or lookup_name in {".", ".."}:
+        raise ValueError("Enter one folder name for Lookup Folder")
+    lookup_name = lookup_name.casefold()
+
+    folders = {path: source_folders(path, project, collection, lookup_name) for path in paths}
+    if not trim_single_child_folders:
+        return {path: Path(*parts) for path, parts in folders.items()}
+
+    children = defaultdict(set)
+    for path, parts in folders.items():
+        for index, name in enumerate((*parts, path.name)):
+            children[parts[:index]].add(name)
+
+    trimmed = {}
+    for path, parts in folders.items():
+        # Keep branch points and the final source folder.
+        keep = [name for index, name in enumerate(parts)
+                if index == len(parts) - 1 or len(children[parts[:index + 1]]) > 1]
+        trimmed[path] = Path(*keep)
+    return trimmed
+
+
+def sequence_name_pattern(filename):
+    path = Path(filename)
+    number = re.search(r"[0-9]+(?!.*[0-9])", path.stem)
+    if not number:
+        return None
+
+    width = len(number[0])
+    digits = rf"(?:[0-9]{{{width}}}|[1-9][0-9]{{{width},}})"
+    prefix = re.escape(path.stem[:number.start()])
+    suffix = re.escape(path.stem[number.end():] + path.suffix)
+    return re.compile(prefix + digits + suffix, FILENAME_FLAGS)
