@@ -38,8 +38,8 @@ Save your `.blend` first. **Gather Resources** opens setup the first time you us
 The same layout controls are available under **Edit → Preferences → Add-ons → Gather Resources**. These settings supply defaults for new runs. Hold **Shift** while choosing **Gather Resources** to reopen setup and edit the saved settings, or enable **Show Setup on Next Gather** in preferences.
 
 - **Use Collection Folder** puts the media under a folder such as `textures/` or `(Footage)/`. Turning it off places the resulting paths directly beside the saved project.
-- **Retain Source Hierarchy** keeps project-relative folders. For media outside the project, Gather Resources builds the hierarchy below a recognized asset folder such as `media`, or keeps up to three nearby folders. Turning this setting off gathers every file into one flat directory.
-- **Lookup Folder** starts the hierarchy below the nearest source folder with that name. The match is case-insensitive. Paths without a match use the standard rules.
+- **Retain Source Hierarchy** keeps project-relative folders. For media outside the project, Gather Resources builds the hierarchy below a recognized asset folder such as `media`, or keeps up to three nearby folders. Turn this setting off and clear **Lookup Folder** for a completely flat collection.
+- **Lookup Folder** starts the hierarchy below the nearest source folder with that name, even when **Retain Source Hierarchy** is off. The match is case-insensitive. Unmatched files use the general hierarchy setting. Unmatched media already in the destination keeps its placement when a lookup folder is set.
 - **Collapse Single-Child Folders** keeps the branching folders and the final source folder for the files being gathered. A lone `duck/bee/rocket/rabbit.png` becomes `rocket/rabbit.png`.
 - **Maximum Path Length** defaults to 240 characters and counts the full destination path. Gather Resources drops outer source folders when needed. It reports a skipped resource if the collection folder and filename already exceed the limit.
 

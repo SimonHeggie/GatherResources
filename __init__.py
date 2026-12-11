@@ -126,7 +126,7 @@ def collection_location(operator):
 
     project = absolute_path(bpy.data.filepath)
     root = destination_root(project.parent, operator.folder) if operator.use_collection_folder else project.parent
-    lookup_name = lookup_folder_name(operator.lookup_folder) if operator.retain_hierarchy else ""
+    lookup_name = lookup_folder_name(operator.lookup_folder)
     return project, root, lookup_name
 
 

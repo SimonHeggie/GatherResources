@@ -319,6 +319,29 @@ def test_empty_parents(root):
     assert project.is_file()
 
 
+def test_lookup_without_hierarchy(root):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    matched = write_image(root / "source" / "duck" / "group" / "DuCk" / "shot" / "boat.png", 8)
+    unmatched = write_image(root / "source" / "other" / "leaf" / "cloud.png", 9)
+    image = load_image(matched, "Lookup match")
+    other = load_image(unmatched, "No lookup match")
+    bpy.ops.wm.save_as_mainfile(filepath=str(root / "lookup.blend"))
+
+    options = dict(folder="Collected", retain_hierarchy=False, lookup_folder="DUCK")
+    assert bpy.ops.file.gather_resources(**options) == {'FINISHED'}
+    assert path_for(image.filepath) == root / "Collected" / "shot" / "boat.png"
+    assert path_for(other.filepath) == root / "Collected" / "cloud.png"
+    before = set((root / "Collected").rglob("*.png"))
+    assert bpy.ops.file.gather_resources(**options) == {'FINISHED'}
+    assert set((root / "Collected").rglob("*.png")) == before
+
+    image.filepath = str(matched)
+    other.filepath = str(unmatched)
+    assert bpy.ops.file.gather_resources(folder="Flat", retain_hierarchy=False) == {'FINISHED'}
+    assert path_for(image.filepath) == root / "Flat" / "boat.png"
+    assert path_for(other.filepath) == root / "Flat" / "cloud.png"
+
+
 def test_setup_preferences(root):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     blender_prefs = bpy.context.preferences
@@ -378,6 +401,7 @@ if __name__ == "__main__":
             ("parents", test_empty_parents),
             ("layouts", test_layouts),
             ("flat", test_flat_groups),
+            ("lookup", test_lookup_without_hierarchy),
             ("preferences", test_setup_preferences),
         ):
             directory = root / name

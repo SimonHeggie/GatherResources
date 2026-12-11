@@ -13,18 +13,22 @@ ASSET_ROOT_NAMES = {
 FILENAME_FLAGS = re.IGNORECASE if os.name == 'nt' else 0
 
 
-def source_folders(source, project, collection, lookup_name):
+def source_folders(source, project, collection, lookup_name, retain_hierarchy):
     parent_names = source.parent.parts
-    inside_collection = collection != project and source.is_relative_to(collection)
+    inside_collection = source.is_relative_to(collection)
 
     if lookup_name:
-        first = len(collection.parts) - 1 if inside_collection else 0
+        first = len(collection.parts) - 1 if inside_collection and collection != project else 0
         for index in reversed(range(first, len(parent_names))):
             if parent_names[index].casefold() == lookup_name:
                 return parent_names[index + 1:]
 
-    if inside_collection:
+    # A previously gathered path may no longer contain its lookup folder.
+    if inside_collection and (lookup_name or (retain_hierarchy and collection != project)):
         return source.relative_to(collection).parts[:-1]
+
+    if not retain_hierarchy:
+        return ()
 
     if source.is_relative_to(project):
         return source.relative_to(project).parts[:-1]
@@ -47,10 +51,13 @@ def lookup_folder_name(lookup):
 
 def collection_folders(resources, project, collection, retain_hierarchy, trim_single_child_folders, lookup_name):
     paths = {media.path for resource in resources for media in resource.files}
-    if not retain_hierarchy:
+    if not retain_hierarchy and not lookup_name:
         return dict.fromkeys(paths, Path())
 
-    folders = {path: source_folders(path, project, collection, lookup_name) for path in paths}
+    folders = {
+        path: source_folders(path, project, collection, lookup_name, retain_hierarchy)
+        for path in paths
+    }
     if not trim_single_child_folders:
         return {path: Path(*parts) for path, parts in folders.items()}
 

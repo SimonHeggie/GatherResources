@@ -30,13 +30,13 @@ def layout_properties(*, operator=False):
         ),
         "retain_hierarchy": bpy.props.BoolProperty(
             name="Retain Source Hierarchy",
-            description="Keep source subfolders. Turn off to gather everything into one directory",
+            description="Keep source subfolders for files that do not match a lookup folder",
             default=True,
             options=options,
         ),
         "lookup_folder": bpy.props.StringProperty(
             name="Lookup Folder",
-            description="Start the hierarchy below the nearest source folder with this name",
+            description="Keep folders below the nearest source folder with this name, even when hierarchy retention is off",
             options=options,
         ),
         "trim_single_child_folders": bpy.props.BoolProperty(
@@ -93,10 +93,10 @@ def draw_layout(layout, settings):
     row.enabled = settings.use_collection_folder
     row.prop(settings, "folder")
     layout.prop(settings, "retain_hierarchy")
-    column = layout.column()
-    column.enabled = settings.retain_hierarchy
-    column.prop(settings, "lookup_folder")
-    column.prop(settings, "trim_single_child_folders")
+    layout.prop(settings, "lookup_folder")
+    row = layout.row()
+    row.enabled = settings.retain_hierarchy or bool(settings.lookup_folder.strip())
+    row.prop(settings, "trim_single_child_folders")
     layout.prop(settings, "max_path_length")
 
 
