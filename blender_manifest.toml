@@ -1,0 +1,23 @@
+schema_version = "1.0.0"
+id = "gather_resources"
+name = "Gather Resources"
+version = "0.6.4"
+type = "add-on"
+tagline = "Collect project media into a local folder"
+maintainer = "Simon Heggie"
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+tags = ["System", "Pipeline"]
+website = "https://github.com/SimonHeggie/GatherResources"
+
+[permissions]
+files = "Collect project media and optionally move it into a local folder"
+
+[build]
+paths_exclude_pattern = [
+  "__pycache__/",
+  "*.pyc",
+  ".*",
+  "tests/",
+  "GatherResources.png",
+]
